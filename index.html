@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mesh Circular Shift Visualizer</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: Arial, sans-serif; margin: 20px; background: #f0f0f0; }
+        .container { max-width: 1200px; margin: auto; background: white; padding: 20px; border-radius: 10px; }
+        .controls { background: #e0e0e0; padding: 15px; border-radius: 5px; margin-bottom: 20px; }
+        input, button { padding: 8px; margin: 5px; font-size: 14px; }
+        button { cursor: pointer; background: #007bff; color: white; border: none; border-radius: 3px; }
+        button:hover { background: #0056b3; }
+        .error { color: red; margin: 5px; }
+        .states { display: flex; gap: 20px; flex-wrap: wrap; margin: 20px 0; }
+        .state { flex: 1; background: #f9f9f9; padding: 10px; border-radius: 5px; }
+        .grid { display: grid; gap: 10px; margin: 10px 0; }
+        .cell { border: 2px solid #333; padding: 15px; text-align: center; background: white; position: relative; }
+        .cell span { display: block; font-size: 12px; color: #666; }
+        .cell .value { font-size: 18px; font-weight: bold; color: #007bff; }
+        .arrow { position: absolute; font-size: 24px; pointer-events: none; }
+        .complexity { background: #2c3e50; color: white; padding: 15px; border-radius: 5px; margin: 20px 0; }
+        .bar-chart { background: #34495e; height: 30px; margin: 10px 0; border-radius: 3px; overflow: hidden; }
+        .bar { height: 100%; background: #27ae60; transition: width 0.3s; display: flex; align-items: center; justify-content: flex-end; padding-right: 10px; color: white; }
+        .comparison { display: flex; gap: 20px; margin-top: 10px; }
+        .animate-btn { background: #28a745; }
+        .animate-btn:disabled { background: #6c757d; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h2>Mesh Circular Shift Visualizer</h2>
+    
+    <div class="controls">
+        <label>Grid Size (p): <input type="number" id="p" min="4" max="64" step="1" value="16"></label>
+        <label>Shift Amount (q): <input type="number" id="q" min="1" max="63" value="5"></label>
+        <button onclick="updateGrid()">Update Grid</button>
+        <button class="animate-btn" id="animateBtn" onclick="startAnimation()">▶ Animate Shift</button>
+        <div class="error" id="error"></div>
+    </div>
+
+    <div class="complexity">
+        <h3>Complexity Analysis</h3>
+        <div>Row Shift: <span id="rowShift">-</span></div>
+        <div>Column Shift: <span id="colShift">-</span></div>
+        <div>Mesh Steps: <span id="meshSteps">-</span> | Ring Steps: <span id="ringSteps">-</span></div>
+        <div class="comparison">
+            <div style="flex:1">Mesh Steps: <div class="bar-chart"><div class="bar" id="meshBar">0</div></div></div>
+            <div style="flex:1">Ring Steps: <div class="bar-chart"><div class="bar" id="ringBar" style="background:#e74c3c;">0</div></div></div>
+        </div>
+        <div><strong>✅ Mesh is more efficient when bar is shorter</strong></div>
+    </div>
+
+    <div class="states">
+        <div class="state"><h4>Initial State</h4><div id="initialGrid"></div></div>
+        <div class="state"><h4>After Row Shift</h4><div id="rowShiftGrid"></div></div>
+        <div class="state"><h4>Final State (After Col Shift)</h4><div id="finalGrid"></div></div>
+    </div>
+</div>
+
+<script>
+    let currentData = [];
+    let size = 4, p = 16, q = 5;
+    let animating = false;
+
+    function validateAndGetParams() {
+        let pVal = parseInt(document.getElementById('p').value);
+        let qVal = parseInt(document.getElementById('q').value);
+        let sqrt = Math.sqrt(pVal);
+        
+        if (!Number.isInteger(sqrt) || pVal < 4 || pVal > 64) {
+            document.getElementById('error').innerText = 'p must be perfect square between 4-64';
+            return null;
+        }
+        if (qVal < 1 || qVal >= pVal) {
+            document.getElementById('error').innerText = `q must be between 1 and ${pVal-1}`;
+            return null;
+        }
+        document.getElementById('error').innerText = '';
+        return { p: pVal, q: qVal, size: sqrt };
+    }
+
+    function initData(pVal) {
+        let data = [];
+        for (let i = 0; i < pVal; i++) data.push(i);
+        return data;
+    }
+
+    function rowShift(data, size, qMod) {
+        let newData = [...data];
+        for (let i = 0; i < size; i++) {
+            for (let j = 0; j < size; j++) {
+                let idx = i * size + j;
+                let newJ = (j + qMod) % size;
+                newData[i * size + newJ] = data[idx];
+            }
+        }
+        return newData;
+    }
+
+    function colShift(data, size, qDiv) {
+        let newData = [...data];
+        for (let j = 0; j < size; j++) {
+            for (let i = 0; i < size; i++) {
+                let idx = i * size + j;
+                let newI = (i + qDiv) % size;
+                newData[newI * size + j] = data[idx];
+            }
+        }
+        return newData;
+    }
+
+    function meshShift(data, size, q) {
+        let qMod = q % size;
+        let qDiv = Math.floor(q / size);
+        let afterRow = rowShift(data, size, qMod);
+        let afterCol = colShift(afterRow, size, qDiv);
+        return { afterRow, afterCol, qMod, qDiv };
+    }
+
+    function renderGrid(containerId, data, size, showArrows = false, arrowDir = null, arrowPos = null) {
+        let container = document.getElementById(containerId);
+        if (!container) return;
+        container.innerHTML = '';
+        let gridSize = size;
+        container.style.display = 'grid';
+        container.style.gridTemplateColumns = `repeat(${gridSize}, 80px)`;
+        
+        for (let i = 0; i < data.length; i++) {
+            let cell = document.createElement('div');
+            cell.className = 'cell';
+            cell.innerHTML = `<span>Node ${i}</span><div class="value">${data[i]}</div>`;
+            if (showArrows && arrowDir && arrowPos && i === arrowPos) {
+                let arrow = document.createElement('div');
+                arrow.className = 'arrow';
+                arrow.innerText = arrowDir === 'row' ? '→' : '↓';
+                cell.appendChild(arrow);
+            }
+            container.appendChild(cell);
+        }
+    }
+
+    function updateComplexity(size, q) {
+        let qMod = q % size;
+        let qDiv = Math.floor(q / size);
+        let meshSteps = qMod + qDiv;
+        let ringSteps = Math.min(q, size*size - q);
+        
+        document.getElementById('rowShift').innerText = qMod;
+        document.getElementById('colShift').innerText = qDiv;
+        document.getElementById('meshSteps').innerText = meshSteps;
+        document.getElementById('ringSteps').innerText = ringSteps;
+        
+        let maxSteps = Math.max(meshSteps, ringSteps, 1);
+        let meshPercent = (meshSteps / maxSteps) * 100;
+        let ringPercent = (ringSteps / maxSteps) * 100;
+        
+        document.getElementById('meshBar').style.width = meshPercent + '%';
+        document.getElementById('meshBar').innerText = meshSteps;
+        document.getElementById('ringBar').style.width = ringPercent + '%';
+        document.getElementById('ringBar').innerText = ringSteps;
+    }
+
+    function updateGrid() {
+        let params = validateAndGetParams();
+        if (!params) return;
+        p = params.p; q = params.q; size = params.size;
+        currentData = initData(p);
+        
+        let result = meshShift(currentData, size, q);
+        
+        renderGrid('initialGrid', currentData, size);
+        renderGrid('rowShiftGrid', result.afterRow, size);
+        renderGrid('finalGrid', result.afterCol, size);
+        updateComplexity(size, q);
+    }
+
+    async function startAnimation() {
+        if (animating) return;
+        let params = validateAndGetParams();
+        if (!params) return;
+        
+        animating = true;
+        let btn = document.getElementById('animateBtn');
+        btn.disabled = true;
+        
+        let data = initData(p);
+        let qMod = q % size;
+        let qDiv = Math.floor(q / size);
+        
+        // Animate row shifts row by row
+        for (let row = 0; row < size; row++) {
+            for (let step = 0; step < qMod; step++) {
+                for (let col = 0; col < size; col++) {
+                    let idx = row * size + col;
+                    let arrowPos = idx;
+                    renderGrid('initialGrid', data, size, true, 'row', arrowPos);
+                    await sleep(200);
+                }
+                data = rowShift(data, size, 1);
+                renderGrid('initialGrid', data, size);
+                await sleep(300);
+            }
+        }
+        
+        renderGrid('rowShiftGrid', data, size);
+        await sleep(500);
+        
+        // Animate column shifts column by column
+        for (let col = 0; col < size; col++) {
+            for (let step = 0; step < qDiv; step++) {
+                for (let row = 0; row < size; row++) {
+                    let idx = row * size + col;
+                    let arrowPos = idx;
+                    renderGrid('rowShiftGrid', data, size, true, 'col', arrowPos);
+                    await sleep(200);
+                }
+                data = colShift(data, size, 1);
+                renderGrid('rowShiftGrid', data, size);
+                await sleep(300);
+            }
+        }
+        
+        renderGrid('finalGrid', data, size);
+        btn.disabled = false;
+        animating = false;
+    }
+    
+    function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
+    // Initialize
+    updateGrid();
+</script>
+</body>
+</html>
